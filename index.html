@@ -558,28 +558,37 @@ function buildIndex(){
   OCC=null;occHit.clear();   // 題庫變動（解鎖、重新載入）後，單字卡的「出現題目」反查要重掃
   ALL.forEach(ex=>ex.qs.forEach((q,i)=>{QM[ex.id+"-"+i]={ex,i,q}}));
 }
-/* ---------- AI應用規劃師題庫加密：輸入密碼後才在瀏覽器解密（PBKDF2-SHA256＋AES-256-GCM，加密見 tools/encrypt_ai.py） ---------- */
-// 這組密碼就是網站的「登入」：解鎖成功（ok）就是登入狀態，顯示統計、巨量資料、AI 等完整目錄
-const AILock={locked:[],msg:"",busy:false,ok:false,key:null,KEY:"quiz-ai-key",
+/* ---------- 加密題庫：輸入密碼後才在瀏覽器解密（PBKDF2-SHA256＋AES-256-GCM，加密見 tools/encrypt_ai.py） ----------
+   兩組密碼（加密檔的 lv）：第一組（lv 1）＝登入，解開 TOEIC 市售書內容（紅藍本聽力、模擬考、各 10 回）與聽力媒體；
+   第二組（lv 2）＝私人內容，解開後才是站長（統計、巨量資料、AI、同步）。第二組的輸入欄藏在「登入成功」連點 10 次後才出現 */
+const AILock={locked:[],msg:"",busy:false,t:false,p:false,key:null,reveal:false,KEY:"quiz-ai-key",
+  get ok(){return this.p},
+  envs(lv){return this.locked.filter(e=>e._lv===lv)},
   b64:s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)),
   async derive(pw,env){const base=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveKey"]);
     return crypto.subtle.deriveKey({name:"PBKDF2",hash:"SHA-256",salt:this.b64(env.salt),iterations:env.iter},base,{name:"AES-GCM",length:256},true,["decrypt"])},
   async open(env,key){const raw=await crypto.subtle.decrypt({name:"AES-GCM",iv:this.b64(env.iv)},key,this.b64(env.data));
     const s=new Blob([raw]).stream();
     return JSON.parse(await new Response(env.gz?s.pipeThrough(new DecompressionStream("gzip")):s).text())},
-  // 全部解開才載入；密碼錯誤時 decrypt 會丟出例外，題庫維持鎖定
-  async unlock(key){const ds=[];for(const env of this.locked){
+  // 同一層全部解開才載入；密碼錯誤時 decrypt 會丟出例外，題庫維持鎖定
+  async unlock(lv,key){const ds=[];for(const env of this.envs(lv)){
     // 還沒執行 encrypt_ai.py 的佔位檔（{"enc":1,"pending":"檔名"}）：本機預覽直接讀 private/ 的明文，線上讀不到就略過
     if(env.pending){try{const r=await fetch("private/"+(typeof env.pending==="string"?env.pending:"toeic_listening.json"),{cache:"no-cache"});if(r.ok)ds.push(await r.json())}catch(e){}continue}
     ds.push(await this.open(env,key))}
-    ds.forEach(addData);this.locked=[];this.ok=true;this.key=key;buildIndex()},
-  async tryPassword(pw,remember){const env=this.locked[0],key=await this.derive(pw,env);await this.unlock(key);
-    if(remember)try{const k=new Uint8Array(await crypto.subtle.exportKey("raw",key));
-      localStorage.setItem(this.KEY,JSON.stringify({salt:env.salt,k:btoa(String.fromCharCode(...k))}))}catch(e){}},
+    ds.forEach(addData);this.locked=this.locked.filter(e=>e._lv!==lv);
+    if(lv===1){this.t=true;this.key=key}else this.p=true;   // 聽力媒體用第一組金鑰加密
+    buildIndex()},
+  readSaved(){let s=null;try{s=JSON.parse(localStorage.getItem(this.KEY)||"null")}catch(e){}
+    return !s?{}:s.salt?{1:s,2:s}:s},   // 舊格式 {salt,k}：兩組密碼分開前只有一組金鑰
+  async tryPassword(lv,pw,remember){const env=this.envs(lv).find(e=>!e.pending);if(!env)throw new Error("沒有可解鎖的內容");
+    const key=await this.derive(pw,env);await this.unlock(lv,key);
+    if(remember)try{const k=new Uint8Array(await crypto.subtle.exportKey("raw",key)),s=this.readSaved();
+      s[lv]={salt:env.salt,k:btoa(String.fromCharCode(...k))};localStorage.setItem(this.KEY,JSON.stringify(s))}catch(e){}},
   async trySaved(){if(!this.locked.length||!window.crypto||!crypto.subtle)return;
-    let s=null;try{s=JSON.parse(localStorage.getItem(this.KEY)||"null")}catch(e){}
-    if(!s||s.salt!==this.locked[0].salt)return;
-    try{await this.unlock(await crypto.subtle.importKey("raw",this.b64(s.k),"AES-GCM",false,["decrypt"]))}catch(e){this.forget()}},
+    const s=this.readSaved();
+    for(const lv of [1,2]){const env=this.envs(lv).find(e=>!e.pending);
+      if(!s[lv]||!env||s[lv].salt!==env.salt)continue;
+      try{await this.unlock(lv,await crypto.subtle.importKey("raw",this.b64(s[lv].k),"AES-GCM",false,["decrypt"]))}catch(e){this.forget();return}}},
   saved(){try{return !!localStorage.getItem(this.KEY)}catch(e){return false}},
   forget(){try{localStorage.removeItem(this.KEY)}catch(e){}}
 };
@@ -587,7 +596,8 @@ async function loadData(){
   const get=async(p,v)=>{const r=await fetch(DATA_DIR+p+(v?"?v="+v:""),{cache:"no-cache"});if(!r.ok)throw new Error(p+"（HTTP "+r.status+"）");return r.json()};
   const m=await get("manifest.json");
   const list=await Promise.all(m.files.map(f=>get(f.path,f.v)));
-  list.forEach(d=>{if(d&&d.enc)AILock.locked.push(d);else addData(d)});
+  // 加密檔的層級：lv 由 encrypt_ai.py 寫入；舊加密檔沒有 lv，toeic 開頭的檔案算第一組
+  list.forEach((d,i)=>{if(d&&d.enc){d._lv=d.lv||(/^toeic/.test(m.files[i].path)?1:2);AILock.locked.push(d)}else addData(d)});
   buildIndex();
   await AILock.trySaved();
 }
@@ -983,7 +993,7 @@ function renderTopbar(){
     <div class="tb-right">
       <div class="themesw" role="group" aria-label="顯示主題">${[["light","淺色"],["dark","深色"],["system","系統"]].map(([v,t])=>`<button data-act="theme" data-v="${v}" class="${getTheme()===v?"on":""}" aria-pressed="${getTheme()===v}">${t}</button>`).join("")}</div>
       ${isOwner()?`<button class="syncbtn" data-act="go" data-v="sync" data-s="${s}" title="${esc(Sync.msg||"跨裝置同步")}"><i class="syncdot"></i><span>${label}</span></button>`:""}
-      ${AILock.ok?`<button class="authbtn" data-act="aiLock" title="登出：鎖定題庫並清除這台裝置記住的密碼，回到 TOEIC 刷題" aria-label="登出">${I.unlock}<span>登出</span></button>`
+      ${AILock.t||AILock.p?`<button class="authbtn" data-act="go" data-v="unlock" title="已登入" aria-label="已登入">${I.unlock}<span>已登入</span></button>`
         :`<button class="authbtn" data-act="go" data-v="unlock" title="登入：輸入密碼顯示完整目錄" aria-label="登入">${I.lock}<span>登入</span></button>`}
     </div>
   </div>`;
@@ -1413,16 +1423,26 @@ function toeicItems(pub){
       `<li>${folder("t_mock","模擬考",lMock.length||rMock.length?groupMeta([...lMock,...rMock]):"聽力．閱讀",mock)}</li>`;
 }
 // 登出首頁：只有閱讀 Part 5–7 的原創題。紅藍本、各 10 回等市售書內容（聽力、模擬考）只在登入後出現，連「已加密」的入口都不列
-function vToeic(){const T=scopeStats("toeic");
-  return `<h1>TOEIC 刷題練習</h1><p class="sub">閱讀 Part 5–7 原創題．${T.d?`已作答 <b>${T.d}</b>／${T.n} 題`:`共 ${T.n} 題`}</p>
-  <ul class="tree">${toeicItems(true)}</ul>`;
+// 第一組密碼登入後（AILock.t）：TOEIC 的聽力、閱讀、模擬考完整目錄
+function vToeic(){const T=scopeStats("toeic"),lg=AILock.t;
+  return `<h1>TOEIC 刷題練習</h1><p class="sub">${lg?"聽力．閱讀．模擬考":"閱讀 Part 5–7 原創題"}．${T.d?`已作答 <b>${T.d}</b>／${T.n} 題`:`共 ${T.n} 題`}</p>
+  <ul class="tree">${toeicItems(!lg)}</ul>`;
 }
 
 function vUnlock(){
-  if(!AILock.locked.length)return AILock.ok?vHome():vToeic();
+  // 已登入：「登入成功」連點 10 次才出現第二組密碼欄（AILock.reveal），畫面上不提示
+  if(AILock.t||AILock.p){const more=AILock.reveal&&!AILock.p&&AILock.envs(2).length;
+    return `${backHome}<h1 data-act="tap10" style="user-select:none;-webkit-user-select:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent">登入成功</h1>
+    <p class="sub">已解鎖聽力題庫與模擬考。</p>
+    ${more?`<form class="panel" id="aiform2" style="margin-top:22px">
+      <label class="field"><span>密碼</span><input id="aipw2" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <button class="btn primary" type="submit" ${AILock.busy?"disabled":""}>${AILock.busy?"解密中…":"確認"}</button>
+      <p class="note" id="aimsg">${esc(AILock.msg)}</p></form>`:""}
+    <div style="margin-top:22px;display:flex;gap:10px;flex-wrap:wrap"><button class="btn primary" data-act="go" data-v="home">前往目錄</button><button class="btn" data-act="aiLock">登出</button></div>`}
+  if(!AILock.envs(1).length)return vToeic();
   const ok=window.crypto&&crypto.subtle&&window.DecompressionStream;
   return `${backHome}<h1>登入</h1>
-  <p class="sub">登入後顯示統計學、巨量資料概論、AI應用規劃師的完整目錄。AI 題目取自市售能力鑑定指南，僅供個人練習，因此加密存放，只在這個瀏覽器內解密。</p>
+  <p class="sub">登入後可以練習聽力題庫與模擬考。這些題目取自市售書，僅供個人練習，因此加密存放，只在這個瀏覽器內解密。</p>
   <form class="panel" id="aiform" style="margin-top:22px">
     <label class="field"><span>密碼</span><input id="aipw" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" ${ok?"":"disabled"}></label>
     <label class="radio"><input type="checkbox" id="airem" checked> 記住這台裝置（之後開啟不用再輸入）</label>
@@ -2133,7 +2153,7 @@ const PART_NAME={1:"照片描述",2:"應答問題",3:"簡短對話",4:"簡短獨
 const mockList=k=>TOEIC_EXAMS.filter(e=>e.mock===k);
 // [代碼, 名稱, 可用, 不可用時的說明]
 function pfKinds(){const lock=AILock.locked.length?"需密碼解鎖":"待新增";
-  if(!isOwner())return [["r","閱讀題",true,""]];   // 登出：只有原創的閱讀題
+  if(!AILock.t)return [["r","閱讀題",true,""]];   // 未登入：只有原創的閱讀題
   return [["l","聽力題",TOEIC_EXAMS.some(e=>e.listen&&!e.mock&&lHasClips(e)),lock],["r","閱讀題",true,""],
     ["ml","聽力整份模擬考",mockList("listening").length>0,lock],["mr","閱讀整份模擬考",mockList("reading").length>0,lock]]}
 function pfCfg(){
@@ -2543,7 +2563,7 @@ window.addEventListener("popstate",e=>{
   st.view=VIEWS.includes(p.view)||p.view==="unlock"?p.view:"home";
   if(p.exam&&ALL.some(x=>x.id===p.exam))st.exam=p.exam;
   if(p.scope)st.scope=p.scope;
-  st.mode=p.mode==="owner"&&AILock.ok?"owner":"toeic";
+  st.mode=p.mode==="owner"&&isOwner()?"owner":"toeic";
   closeSide();navRestoring=true;save();render();navRestoring=false;
   history.replaceState({qz:1,n:navN,pg:navPage()},"");  // render 可能把畫面導回首頁，以實際畫面為準
   window.scrollTo(0,0)});
@@ -2626,6 +2646,9 @@ document.addEventListener("click",e=>{
   switch(a){
     case"go":closeSide();st.view=d.v;scroll=toTop;break;
     case"side":toggleSide();return;
+    case"tap10":{const now=Date.now();tapN=now-tapAt<1500?tapN+1:1;tapAt=now;
+      if(tapN>=10&&!AILock.p&&!AILock.reveal){tapN=0;AILock.reveal=true;AILock.msg="";render();const i=document.getElementById("aipw2");if(i)i.focus()}
+      return}
     case"sub":closeSide();st.view="home";st.homeSub=isOwner()&&SUB_SCOPE[d.v]?d.v:"";if(SUB_SCOPE[d.v])st.scope=SUB_SCOPE[d.v];if(!isOwner())st.scope="toeic";scroll=toTop;break;
     case"mode":closeSide();st.view=d.v==="owner"&&!AILock.ok?"unlock":"home";if(!AILock.ok)st.scope="toeic";
       scroll=toTop;break;
@@ -2703,7 +2726,7 @@ document.addEventListener("click",e=>{
       if(f<0){showToast("本卷沒有錯題");return}st.cur[ex.id]=f;scroll=qTop;break}
     case"retryWrong":{let f=-1;ex.qs.forEach((q,i)=>{const id=ex.id+"-"+i;if(isWrong(id)){delAns(id);if(f<0)f=i}});
       if(f<0){showToast("本卷沒有錯題");return}st.cur[ex.id]=f;scroll=toTop;break}
-    case"aiLock":askOK("登出？會清除這台裝置記住的密碼並鎖定 AI 題庫，回到 TOEIC 刷題；作答紀錄會保留。","登出").then(ok=>{if(!ok)return;
+    case"aiLock":askOK("登出？會清除這台裝置記住的密碼並鎖定題庫，回到 TOEIC 刷題；作答紀錄會保留。","登出").then(ok=>{if(!ok)return;
       AILock.forget();st.mode="toeic";st.view="home";st.scope="toeic";persist();location.reload()});return;
     case"theme":applyTheme(d.v);renderTopbar();return;
     case"chartCat":st.chartCat=d.c;persist();render();return;
@@ -2827,13 +2850,19 @@ document.addEventListener("click",e=>{
   save();render();if(scroll)scroll();
 });
 
+let tapN=0,tapAt=0;   // 「登入成功」連點計數（間隔 1.5 秒內才算連續）
 document.addEventListener("submit",async e=>{
-  if(e.target.id!=="aiform")return;e.preventDefault();
-  const pw=document.getElementById("aipw").value,rem=document.getElementById("airem").checked;
+  const two=e.target.id==="aiform2";
+  if(e.target.id!=="aiform"&&!two)return;e.preventDefault();
+  const inp=document.getElementById(two?"aipw2":"aipw"),pw=inp.value;
+  // 第二組沿用第一組的「記住這台裝置」選擇
+  const rem=two?!!AILock.readSaved()[1]:document.getElementById("airem").checked;
   if(!pw||AILock.busy)return;
   AILock.busy=true;AILock.msg="";render();
-  try{await AILock.tryPassword(pw,rem);AILock.busy=false;st.mode="owner";st.view="home";persist();render();toTop();showToast("已登入")}
-  catch(err){AILock.busy=false;AILock.msg="密碼不正確，請再試一次。";render();const i=document.getElementById("aipw");if(i)i.focus()}
+  try{await AILock.tryPassword(two?2:1,pw,rem);AILock.busy=false;AILock.reveal=false;
+    if(two){st.mode="owner";st.view="home";persist();render();toTop();showToast("已解鎖")}
+    else{st.view="unlock";persist();render();toTop()}}
+  catch(err){AILock.busy=false;AILock.msg="密碼不正確，請再試一次。";render();const i=document.getElementById(two?"aipw2":"aipw");if(i)i.focus()}
 });
 
 // 記住資料夾與答案卡的展開狀態
