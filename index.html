@@ -992,7 +992,7 @@ function renderTopbar(){
     <nav class="tb-nav" aria-label="工具">${TOOLS.map(([v,n])=>`<button class="${toolOn(v)?"on":""}" ${toolAttrs(v)}>${toolLabel(v,n)}</button>`).join("")}</nav>
     <div class="tb-right">
       <div class="themesw" role="group" aria-label="顯示主題">${[["light","淺色"],["dark","深色"],["system","系統"]].map(([v,t])=>`<button data-act="theme" data-v="${v}" class="${getTheme()===v?"on":""}" aria-pressed="${getTheme()===v}">${t}</button>`).join("")}</div>
-      ${isOwner()?`<button class="syncbtn" data-act="go" data-v="sync" data-s="${s}" title="${esc(Sync.msg||"跨裝置同步")}"><i class="syncdot"></i><span>${label}</span></button>`:""}
+      <button class="syncbtn" data-act="go" data-v="sync" data-s="${s}" title="${esc(Sync.msg||"跨裝置同步")}"><i class="syncdot"></i><span>${label}</span></button>
       ${AILock.t||AILock.p?`<button class="authbtn" data-act="go" data-v="unlock" title="已登入" aria-label="已登入">${I.unlock}<span>已登入</span></button>`
         :`<button class="authbtn" data-act="go" data-v="unlock" title="登入：輸入密碼顯示完整目錄" aria-label="登入">${I.lock}<span>登入</span></button>`}
     </div>
@@ -2491,7 +2491,7 @@ function render(){
   if(st.view==="prac"&&!(st.pr&&st.pr.ids.length&&st.pr.ids.every(id=>QM[id])))st.view="home";  // 題庫鎖定時，AI 題目的抽考先回目錄
   if(st.view==="exam"&&!ALL.some(e=>e.id===st.exam))st.view="home";
   if(!isOwner()){  // 對外只開放 TOEIC 的畫面，其餘一律回到 TOEIC 首頁
-    const toeicOnly=st.view==="home"||st.view==="stats"||st.view==="notes"||st.view==="vocab"||st.view==="unlock"||
+    const toeicOnly=st.view==="home"||st.view==="stats"||st.view==="notes"||st.view==="vocab"||st.view==="unlock"||st.view==="sync"||
       (st.view==="exam"&&exScope(findEx(st.exam))==="toeic")||
       ((st.view==="report"||st.view==="pset")&&st.scope==="toeic")||
       (st.view==="prac"&&(st.pr.scope||"toeic")==="toeic");
